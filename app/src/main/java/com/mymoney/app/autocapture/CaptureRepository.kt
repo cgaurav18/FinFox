@@ -420,4 +420,8 @@ class CaptureRepository @Inject constructor(
 }
 
 /** Friendly names for the apps FinFox listens to. */
-fun appLabel(pkg: String): String = PaymentApps.known[pkg] ?: PaymentApps.emailApps[pkg] ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+fun appLabel(pkg: String): String = PaymentApps.known[pkg] ?: PaymentApps.emailApps[pkg] ?: run {
+    // "com.somebank.mobile" → "Somebank": the company part, not generic words like "mobile" / "android".
+    val generic = setOf("com", "in", "org", "net", "co", "io", "app", "apps", "android", "mobile", "user", "prod", "release")
+    (pkg.split('.').firstOrNull { it.lowercase() !in generic && it.length > 1 } ?: pkg.substringAfterLast('.')).replaceFirstChar { it.uppercase() }
+}

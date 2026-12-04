@@ -245,4 +245,56 @@ class TxnMessageParserTest {
         assertThat(p.refNo).isEqualTo("669000839167")
         assertThat(p.kind).isEqualTo(CaptureKind.NORMAL)
     }
+
+    // ---- Bank app notifications without an SMS (new Kotak app) ----
+
+    @Test fun kotakAppNotificationWithoutSms() {
+        val text = "₹30 sent to Master MITESH. Amount debited from XX6101. Check out details."
+        val r = p(text)!!
+        assertThat(r.direction).isEqualTo(TxnDirection.DEBIT)
+        assertThat(r.amountMinor).isEqualTo(3_000)
+        assertThat(r.accountLast4).isEqualTo("6101")
+        assertThat(r.counterparty).isEqualTo("Mitesh")
+        assertThat(TxnMessageParser.looksLikeBankAlert(text)).isTrue()
+    }
+
+    @Test fun clearBankAlertsFromAnyApp() {
+        assertThat(TxnMessageParser.looksLikeBankAlert("Rs.499 debited from A/c XX1234 on 28-11-26 to AMAZON. UPI Ref 633312345678")).isTrue()
+        assertThat(TxnMessageParser.looksLikeBankAlert("₹1,200 credited to your account XX9876 from Rahul")).isTrue()
+        // Not bank alerts: a chat line, a sale, an order update.
+        assertThat(TxnMessageParser.looksLikeBankAlert("I paid ₹500 for dinner, send your half")).isFalse()
+        assertThat(TxnMessageParser.looksLikeBankAlert("Flat ₹200 off on your first order! Shop now")).isFalse()
+        assertThat(TxnMessageParser.looksLikeBankAlert("Your order of ₹799 has been shipped")).isFalse()
+    }
+
+    // ---- Rewards and offers are not income ----
+
+    @Test fun rewardsAndOffersAreNotIncome() {
+        assertThat(p("Chance to win ₹20 cashback on your next payment")).isNull()
+        assertThat(p("You earned a reward! Tap to reveal")).isNull()
+        assertThat(p("Scratch card unlocked! You could win up to ₹1000")).isNull()
+        assertThat(p("Get ₹50 cashback on electricity bill payment. Pay now")).isNull()
+        assertThat(p("Claim your ₹25 cashback before it expires")).isNull()
+        assertThat(p("You got ₹20 cashback!")).isNull()
+        assertThat(p("Earn up to ₹100 rewards on every UPI payment")).isNull()
+        assertThat(p("Get 10% cashback up to Rs 150 on recharges")).isNull()
+    }
+
+    @Test fun cashbackActuallyCreditedIsStillIncome() {
+        val r = p("Rs.20.00 credited to your A/c XX6101 as cashback from Google Pay. UPI Ref 633398765432")!!
+        assertThat(r.direction).isEqualTo(TxnDirection.CREDIT)
+        assertThat(r.amountMinor).isEqualTo(2_000)
+        assertThat(r.accountLast4).isEqualTo("6101")
+    }
+
+    @Test fun realPaymentWithOfferFooterIsKept() {
+        val r = p("Rs.250.00 debited from A/c XX4321 to SWIGGY. UPI Ref 633311112222. Get up to Rs 100 cashback on your next order")!!
+        assertThat(r.direction).isEqualTo(TxnDirection.DEBIT)
+        assertThat(r.amountMinor).isEqualTo(25_000)
+    }
+
+    @Test fun paymentToShopWithPromoLikeNameIsKept() {
+        assertThat(p("₹30 paid to Lucky Tea Stall")!!.amountMinor).isEqualTo(3_000)
+        assertThat(p("Rahul paid you ₹100 for the birthday gift")!!.direction).isEqualTo(TxnDirection.CREDIT)
+    }
 }

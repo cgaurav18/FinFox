@@ -218,6 +218,20 @@ class CaptureRepositoryTest {
         assertThat(txns()).hasSize(2)
     }
 
+    @Test fun otherAppsAreReadOnlyForClearPaymentAlerts() {
+        // The new Kotak app is known by name.
+        assertThat(PaymentApps.known).containsKey("com.kotak.bank.mobile")
+        // A bank app FinFox doesn't know: its payment alerts are read, its offers aren't.
+        assertThat(PaymentApps.acceptsOther("com.newbank.mobile", "₹30 sent to Master MITESH. Amount debited from XX6101.")).isTrue()
+        assertThat(PaymentApps.acceptsOther("com.newbank.mobile", "Chance to win ₹20 cashback")).isFalse()
+        // Any other app needs an unmistakable bank alert.
+        assertThat(PaymentApps.acceptsOther("com.example.shop", "Rs.499 debited from A/c XX1234 to AMAZON. UPI Ref 633312345678")).isTrue()
+        assertThat(PaymentApps.acceptsOther("com.example.shop", "₹499 paid to Amazon")).isFalse()
+        // Chat apps never, whatever the text.
+        assertThat(PaymentApps.acceptsOther("com.whatsapp", "Rs.499 debited from A/c XX1234 to AMAZON. UPI Ref 633312345678")).isFalse()
+        assertThat(appLabel("com.newbank.mobile")).isEqualTo("Newbank")
+    }
+
     @Test fun personalEmailsAreNeverRead() {
         assertThat(PaymentApps.looksLikeBankEmail("Rahul Sharma")).isFalse()
         assertThat(PaymentApps.looksLikeBankEmail("HDFC Bank InstaAlerts")).isTrue()

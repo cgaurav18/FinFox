@@ -63,6 +63,38 @@ object TxnMessageParser {
         Regex("""\bapply now\b"""), Regex("""\bloan of upto\b"""),
     )
 
+    /**
+     * Rewards, contests and offers ("Chance to win ₹20 cashback", "Tap to reveal your reward", "Get up to ₹100
+     * cashback"). These are promises, not money received; only a message that also clearly reports money
+     * moving on an account survives them (see [hasCompletedMovement]).
+     */
+    private val promoRegex = Regex(
+        """\b(?:win|winning|chance|claim|unlock|reveal|coupons?|vouchers?|contest|lottery|upto|up to|assured|hurry|expires|expiring|valid till|shop now|pay now|recharge now)\b|\bget\s+(?:rs\.?|inr|₹)|\bearn\s+(?:upto|up to|rs\.?|inr|₹)|\d+\s*%\s*(?:off|cashback)"""
+    )
+    /** Money that is a reward rather than a payment: only real when it says it landed in an account or wallet. */
+    private val rewardRegex = Regex("""\b(?:cashback|cash back|rewards?|scratch\s*card)\b""")
+    /** The words a bank uses once money has actually moved. */
+    private val completedVerbRegex = Regex(
+        """\b(?:debited|credited|withdrawn|deducted|spent|deposited|sent\s+(?:rs\.?|inr|₹|to\b)|paid\s+(?:rs\.?|inr|₹|to\b)|received\s+(?:rs\.?|inr|₹|from\b)|transferred)\b|(?:rs\.?|inr|₹)\s*[0-9][0-9,.]*\s+(?:sent|paid|received|debited|credited)\b"""
+    )
+    /** Something that pins the message to a real account: masked digits, "A/c", a card number, a UPI reference or handle. */
+    private val accountMarkerRegex = Regex(
+        """(?<![a-z0-9])[x*]{2,}\s*-?\s*[0-9]{3,4}\b|\ba/c\b|\bacct\b|\baccount\b|\bcard\s+(?:no\.?\s*)?(?:ending|x+|\*+)|\bwallet\b|\b(?:upi\s*ref|ref(?:erence)?\s*(?:no|id)?|rrn|utr|txn\s*id|transaction\s*id)\b[^0-9]{0,6}[0-9]{6,}|\b[a-z0-9][a-z0-9._-]{1,63}@[a-z][a-z0-9]{1,30}\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun hasCompletedMovement(lower: String) = completedVerbRegex.containsMatchIn(lower) && accountMarkerRegex.containsMatchIn(lower)
+
+    /**
+     * True when [rawText] reads like a real bank / payment alert: a completed debit or credit *and* an account,
+     * card, UPI reference or handle. Used to accept notifications from apps FinFox doesn't know by name, so a
+     * new bank app is captured without letting a random app's "₹500 off!" through.
+     */
+    fun looksLikeBankAlert(rawText: String): Boolean {
+        val lower = rawText.replace(Regex("""\s+"""), " ").lowercase()
+        return hasCompletedMovement(lower) && parse(rawText) != null
+    }
+
     /** Fraud-help footers ("Not you? SMS BLOCK 3392 to …", "Click here to block your card") are cut before parsing. */
     private val footerRegex = Regex(
         """\b(?:not you|not u|not done by you|if not (?:you|u|done by you)|sms block|sms cclost|click here to block|to block your card)\b""",
@@ -70,7 +102,8 @@ object TxnMessageParser {
     )
     /** UPI on credit cards: "at UPI-K-630430585235-AVE" carries the UPI reference (RRN). */
     private val upiCodeRefRegex = Regex("""\bupi-[a-z]{1,3}-([0-9]{9,16})\b""", RegexOption.IGNORE_CASE)
-    private val honorific = Regex("""^(?:mr|mrs|ms|miss|shri|smt|m/s)\.?\s+""", RegexOption.IGNORE_CASE)
+    /** "Master MITESH" (Kotak, for minors) → "Mitesh". */
+    private val honorific = Regex("""^(?:mr|mrs|ms|miss|master|shri|smt|m/s)\.?\s+""", RegexOption.IGNORE_CASE)
     /** A "name" that is really part of the account wording. */
     private val accountWords = Regex("""\bcard\b|\ba/c\b|\baccount\b|\bupi-[a-z]{1,3}-\d|\bavl\b|\blimit\b""", RegexOption.IGNORE_CASE)
 
@@ -131,12 +164,16 @@ object TxnMessageParser {
         if (text.length < 12) return null
         val lower = text.lowercase()
         if (rejectPatterns.any { it.containsMatchIn(lower) }) return null
+        val completed = hasCompletedMovement(lower)
+        if (promoRegex.containsMatchIn(lower) && !completed) return null
 
         // "Payment of Rs X received towards your credit card": money arriving on the card, whatever words come first.
         val cardBill = Regex("""credit\s*card""").containsMatchIn(lower) &&
             Regex("""payment (?:of .{1,30} )?(?:has been |is )?(?:received|credited)|received towards""").containsMatchIn(lower)
         val direction = if (cardBill) TxnDirection.CREDIT else direction(lower) ?: return null
         val amount = amount(text) ?: return null
+        // "You got ₹20 cashback!" from a UPI app is a promise; the bank's "₹20 cashback credited to A/c XX6101" is income.
+        if (direction == TxnDirection.CREDIT && !cardBill && rewardRegex.containsMatchIn(lower) && !completed) return null
 
         val isCard = Regex("""\b(?:credit|debit)\s+card\b|\bcard\s+(?:no\.?\s*)?(?:ending|x+|\*+)|\bon\s+(?:your\s+)?\w*\s*card\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) ||
             (Regex("""\bcard\b""", RegexOption.IGNORE_CASE).containsMatchIn(text) && Regex("""\b(?:spent|purchase|used)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text))

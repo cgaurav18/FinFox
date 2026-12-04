@@ -23,8 +23,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * UPI and bank apps whose notifications report completed payments. Chat and shopping apps are left out on
- * purpose: a friend's "I paid ₹500" or a delayed refund notice would be mistaken for a payment.
+ * UPI and bank apps whose notifications report completed payments. Other apps are still read (a bank FinFox
+ * doesn't know by name, a new app version with a new package), but only when the text is a clear bank alert;
+ * chat and social apps never are: a friend's "I paid ₹500" would be mistaken for a payment.
  */
 object PaymentApps {
     val known: Map<String, String> = linkedMapOf(
@@ -43,13 +44,42 @@ object PaymentApps {
         "com.csam.icici.bank.imobile" to "iMobile ICICI",
         "com.axis.mobile" to "Axis Mobile",
         "com.msf.kbank.mobile" to "Kotak",
+        "com.kotak.bank.mobile" to "Kotak",
         "com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge" to "Kotak 811",
         "com.bankofbaroda.mconnect" to "bob World",
         "com.idfcfirstbank.optimus" to "IDFC FIRST",
         "com.fampay.in" to "FamPay",
         "com.jupiter.money" to "Jupiter",
         "com.fi.money" to "Fi",
+        "com.dreamplug.androidapp" to "CRED",
+        "com.myairtelapp" to "Airtel Thanks",
     )
+
+    /** Chat, social and calling apps: messages people type, never bank alerts. */
+    private val neverRead = setOf(
+        "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.thoughtcrime.securesms", "com.instagram.android",
+        "com.facebook.orca", "com.facebook.katana", "com.facebook.lite", "com.snapchat.android", "com.twitter.android",
+        "com.discord", "com.Slack", "com.microsoft.teams", "com.linkedin.android", "com.google.android.apps.dynamite",
+        "com.skype.raider", "jp.naver.line.android", "com.viber.voip", "com.google.android.youtube", "com.sharechat.app",
+        "com.google.android.dialer", "com.samsung.android.dialer", "android", "com.android.systemui",
+    )
+
+    /** Package names that say "finance": com.kotak.bank.mobile, com.example.upipay, in.somebank.wallet. */
+    private val financePackageRegex = Regex(
+        """(?:^|[._])(?:bank|banking|mbank|pay|payments?|upi|money|wallet|finance|fintech|card|cards|credit|kotak|hdfc|icici|sbi|axis|idfc|indusind|yesbank|rbl|federal|canara|pnb|bob|baroda|unionbank|aubank|dbs|hsbc|citi|amex)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Whether a notification from an app outside [known], [smsApps] and [emailApps] should be read. Finance-looking
+     * apps only need text the parser accepts; any other app must post an unmistakable bank alert
+     * (debited / credited + an account, card or UPI reference).
+     */
+    fun acceptsOther(pkg: String, text: String): Boolean {
+        if (pkg in neverRead || pkg in smsApps || pkg in emailApps) return false
+        if (financePackageRegex.containsMatchIn(pkg)) return TxnMessageParser.parse(text) != null
+        return TxnMessageParser.looksLikeBankAlert(text)
+    }
 
     /** SMS apps: their notifications carry bank SMS text when FinFox can't read SMS directly. */
     val smsApps = setOf(
@@ -145,12 +175,16 @@ class PaymentNotificationListener : NotificationListenerService() {
         val isPaymentApp = pkg in PaymentApps.known
         val isSmsApp = pkg in PaymentApps.smsApps
         val isEmailApp = PaymentApps.isEmail(pkg)
-        if (!isPaymentApp && !isSmsApp && !isEmailApp) return
         val n = sbn.notification ?: return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        // Music players, downloads, navigation, "uploading…": never a payment.
+        if (n.flags and Notification.FLAG_ONGOING_EVENT != 0 && !isPaymentApp) return
         val extras = n.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val body = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: return
+        val combined = listOfNotNull(title, body).joinToString(". ")
+        // Any other app (a bank app FinFox doesn't know by name, e.g. a new Kotak app): only clear payment alerts.
+        if (!isPaymentApp && !isSmsApp && !isEmailApp && !PaymentApps.acceptsOther(pkg, combined)) return
         val time = sbn.postTime
         scope.launch {
             val prefs = capture.prefs()
@@ -169,7 +203,7 @@ class PaymentNotificationListener : NotificationListenerService() {
                 RawMessage(pkg, title, body, time)
             } else {
                 // Payment apps often split the message: "₹250 paid" in the title, "to Swiggy" in the text.
-                RawMessage(pkg, PaymentApps.known[pkg], listOfNotNull(title, body).joinToString(". "), time)
+                RawMessage(pkg, PaymentApps.known[pkg] ?: appLabel(pkg), combined, time)
             }
             runCatching { capture.process(msg) }
         }
